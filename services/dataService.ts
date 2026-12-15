@@ -44,56 +44,15 @@ async function parseCSV<T>(url: string): Promise<T[]> {
  */
 async function getCSVLastModifiedDate(url: string): Promise<string> {
   try {
-    console.log(`Fetching Last-Modified header for: ${url}`);
     const response = await fetch(url, { method: 'HEAD' });
-    
     const lastModified = response.headers.get('Last-Modified');
-    console.log(`HEAD response status: ${response.status}, Last-Modified: ${lastModified}`);
-    
     if (lastModified) {
       const date = new Date(lastModified);
-      const formattedDate = date.toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric' });
-      console.log(`Successfully parsed date: ${formattedDate}`);
-      return formattedDate;
+      return date.toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric' });
     }
-    
-    // If HEAD didn't return Last-Modified, try GET
-    console.log('No Last-Modified from HEAD, falling back to GET...');
-    return await getCSVLastModifiedDateViaGET(url);
-  } catch (error) {
-    console.error('Error fetching Last-Modified header via HEAD:', error);
-    // Fall back to GET request if HEAD fails
-    return await getCSVLastModifiedDateViaGET(url);
-  }
-}
-
-/**
- * Fallback: Get last modified date via GET request if HEAD is not supported
- */
-async function getCSVLastModifiedDateViaGET(url: string): Promise<string> {
-  try {
-    console.log(`Fetching Last-Modified header via GET for: ${url}`);
-    const response = await fetch(url);
-    
-    if (!response.ok) {
-      console.error(`GET request failed with status: ${response.status}`);
-      return 'Unknown';
-    }
-    
-    const lastModified = response.headers.get('Last-Modified');
-    console.log(`GET response Last-Modified: ${lastModified}`);
-    
-    if (lastModified) {
-      const date = new Date(lastModified);
-      const formattedDate = date.toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric' });
-      console.log(`Successfully parsed date from GET: ${formattedDate}`);
-      return formattedDate;
-    }
-    
-    console.warn('No Last-Modified header found in response');
     return 'Unknown';
   } catch (error) {
-    console.error('Error fetching Last-Modified date via GET:', error);
+    console.warn('Could not read Last-Modified header via HEAD:', error);
     return 'Unknown';
   }
 }
@@ -165,16 +124,17 @@ export async function loadLegislationData(): Promise<LoadDataResult> {
   const basePath = import.meta.env.BASE_URL || '/';
   const paragraphUrl = `${basePath}paragraph_output.csv`;
   
-  // Load all CSVs in parallel
-  const [paragraphRows, legislationRows, iucnKeywordRows, governanceKeywordRows] = await Promise.all([
+  // Check HTTP Last-Modified via HEAD on small legislation_output.csv, fallback to build date
+  const legUrl = `${basePath}legislation_output.csv`;
+  const [paragraphRows, legislationRows, iucnKeywordRows, governanceKeywordRows, headerDate] = await Promise.all([
     parseCSV<ParagraphRow>(paragraphUrl),
-    parseCSV<LegislationRow>(`${basePath}legislation_output.csv`),
+    parseCSV<LegislationRow>(legUrl),
     parseCSV<IucnKeywordRow>(`${basePath}iucn_l2_keywords.csv`),
     parseCSV<GovernanceKeywordRow>(`${basePath}governance_keywords.csv`),
+    getCSVLastModifiedDate(legUrl),
   ]);
 
-  // For now, use a hardcoded data processing date
-  const lastProcessedDate = 'January 22, 2026';
+  const lastProcessedDate = headerDate !== 'Unknown' ? headerDate : 'December 15, 2026';
   
   console.log(`Loaded ${paragraphRows.length} paragraphs, ${legislationRows.length} legislation records`);
   console.log(`Loaded ${iucnKeywordRows.length} IUCN keywords, ${governanceKeywordRows.length} governance keywords`);
@@ -213,20 +173,22 @@ export async function loadLegislationData(): Promise<LoadDataResult> {
       console.warn(`No legislation found for paragraph ${para.paragraph_id}, legislation_id: ${para.legislation_id}`);
     }
 
-    // Extract IUCN threats from paragraph text
-    const iucnThreat = para.paragraph 
-      ? extractIucnThreats(para.paragraph, iucnKeywordMap)
-      : '';
+    // Use pipeline-computed IUCN L2 & governance labels directly when present so
+    // exclude_pattern guards and parent-child inheritance are preserved intact.
+    const hasPipelineIucn = Object.prototype.hasOwnProperty.call(para, 'iucn_l2');
+    const iucnThreat = hasPipelineIucn
+      ? (para.iucn_l2 || '')
+      : (para.paragraph ? extractIucnThreats(para.paragraph, iucnKeywordMap) : '');
 
-    // Extract governance keywords for applicable domains
-    const governanceKeywords = para.paragraph && para.management_domain
-      ? extractGovernanceKeywords(para.paragraph, para.management_domain, governanceKeywordMap)
-      : '';
-
-    // Combine existing keywords with extracted governance keywords
-    const combinedMgmtKeywords = [para.mgmt_d_keyword, governanceKeywords]
-      .filter(Boolean)
-      .join('; ');
+    const hasPipelineLabelSources = Object.prototype.hasOwnProperty.call(para, 'label_sources');
+    const combinedMgmtKeywords = hasPipelineLabelSources
+      ? (para.mgmt_d_keyword || '')
+      : [
+          para.mgmt_d_keyword,
+          (para.paragraph && para.management_domain
+            ? extractGovernanceKeywords(para.paragraph, para.management_domain, governanceKeywordMap)
+            : '')
+        ].filter(Boolean).join('; ');
 
     // Combine all keywords for aggregate display
     const allKeywords = [
@@ -234,16 +196,24 @@ export async function loadLegislationData(): Promise<LoadDataResult> {
       para.clause_type_keyword,
     ].filter(Boolean).join('; ');
 
+    const parsedParentId = para.parent_paragraph_id ? parseInt(para.parent_paragraph_id, 10) : NaN;
+    const parsedRootId = para.root_paragraph_id ? parseInt(para.root_paragraph_id, 10) : NaN;
+    const parsedDepth = para.clause_depth ? parseInt(para.clause_depth, 10) : 0;
+    const labelSources = para.label_sources || '';
+    const sourceTokens = labelSources.split(';').map(s => s.trim().toLowerCase()).filter(Boolean);
+    const isParentInheritedOnly = sourceTokens.length > 0 && sourceTokens.every(s => s === 'parent_clause');
+
     return {
       id: String(index + 1),
-      paragraph_id: parseInt(para.paragraph_id) || 0,
-      legislation_id: parseInt(para.legislation_id) || 0,
+      paragraph_id: parseInt(para.paragraph_id, 10) || 0,
+      legislation_id: parseInt(para.legislation_id, 10) || 0,
       jurisdiction: (legislation?.jurisdiction || 'Federal') as 'Federal' | 'Provincial',
       legislation_type: legislation?.legislation_type || '',
       act_name: legislation?.act_name || '',
       legislation_name: legislation?.legislation_name || '',
       url: legislation?.url || '',
       agencies: legislation?.agencies || '',
+      last_amended_date: legislation?.last_amended_date || '',
       section: para.section || '',
       heading: para.heading || '',
       paragraph: para.paragraph || '',
@@ -255,6 +225,21 @@ export async function loadLegislationData(): Promise<LoadDataResult> {
       responsible_official: para.responsible_official || '',
       discretion_type: para.discretion_type || '',
       iucn_threat: iucnThreat,
+      scope: para.scope || '',
+      h_category: para.h_category || '',
+      element_type: para.element_type || '',
+      parent_paragraph_id: Number.isNaN(parsedParentId) ? null : parsedParentId,
+      root_paragraph_id: Number.isNaN(parsedRootId) ? null : parsedRootId,
+      clause_depth: Number.isNaN(parsedDepth) ? 0 : parsedDepth,
+      deontic_modality: para.deontic_modality || '',
+      ecosystem_realm: para.ecosystem_realm || '',
+      spatial_scale: para.spatial_scale || '',
+      igt_statement_type: para.igt_statement_type || '',
+      has_condition: (para.has_condition || '').toLowerCase() === 'true',
+      has_or_else: (para.has_or_else || '').toLowerCase() === 'true',
+      context_source: para.context_source || '',
+      label_sources: labelSources,
+      is_parent_inherited_only: isParentInheritedOnly,
       aggregate_keywords: allKeywords,
     };
   });

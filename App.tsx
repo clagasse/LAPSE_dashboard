@@ -40,7 +40,13 @@ const App: React.FC = () => {
     clauseType: 'All',
     actionableType: 'All',
     responsibleOfficial: 'All',
-    discretionType: 'All'
+    discretionType: 'All',
+    ecosystemRealm: 'All',
+    spatialScale: 'All',
+    scope: 'All',
+    deonticModality: 'All',
+    igtStatementType: 'All',
+    includeInherited: true
   });
 
   const applySearchTerm = useCallback(() => {
@@ -57,7 +63,13 @@ const App: React.FC = () => {
       clauseType: 'All',
       actionableType: 'All',
       responsibleOfficial: 'All',
-      discretionType: 'All'
+      discretionType: 'All',
+      ecosystemRealm: 'All',
+      spatialScale: 'All',
+      scope: 'All',
+      deonticModality: 'All',
+      igtStatementType: 'All',
+      includeInherited: true
     });
     setLocalSearchTerm('');
   }, []);
@@ -93,6 +105,9 @@ const App: React.FC = () => {
   }, []);
 
   const itemIndex = useMemo(() => {
+    const splitLower = (val: string | undefined) =>
+      (val || '').split(';').map(v => v.trim().toLowerCase()).filter(Boolean);
+
     const index = new Map<number, {
       searchText: string;
       domainValues: string[];
@@ -100,16 +115,26 @@ const App: React.FC = () => {
       actionableValues: string[];
       officialValues: string[];
       discretionValues: string[];
+      ecosystemRealmValues: string[];
+      spatialScaleValues: string[];
+      scopeValues: string[];
+      deonticValues: string[];
+      igtValues: string[];
     }>();
 
     data.forEach(item => {
       index.set(item.paragraph_id, {
         searchText: `${item.act_name} ${item.legislation_name} ${item.heading} ${item.paragraph}`.toLowerCase(),
-        domainValues: (item.management_domain || '').split(';').map(d => d.trim().toLowerCase()).filter(Boolean),
-        clauseValues: (item.clause_type || '').split(';').map(v => v.trim().toLowerCase()).filter(Boolean),
-        actionableValues: (item.actionable_type || '').split(';').map(v => v.trim().toLowerCase()).filter(Boolean),
-        officialValues: (item.responsible_official || '').split(';').map(v => v.trim().toLowerCase()).filter(Boolean),
-        discretionValues: (item.discretion_type || '').split(';').map(v => v.trim().toLowerCase()).filter(Boolean)
+        domainValues: splitLower(item.management_domain),
+        clauseValues: splitLower(item.clause_type),
+        actionableValues: splitLower(item.actionable_type),
+        officialValues: splitLower(item.responsible_official),
+        discretionValues: splitLower(item.discretion_type),
+        ecosystemRealmValues: splitLower(item.ecosystem_realm),
+        spatialScaleValues: splitLower(item.spatial_scale),
+        scopeValues: splitLower(item.scope),
+        deonticValues: splitLower(item.deontic_modality),
+        igtValues: splitLower(item.igt_statement_type)
       });
     });
 
@@ -136,8 +161,27 @@ const App: React.FC = () => {
     const actionableRequired = filters.actionableType !== 'All';
     const officialRequired = filters.responsibleOfficial !== 'All';
     const discretionRequired = filters.discretionType !== 'All';
+    const realmRequired = filters.ecosystemRealm !== 'All';
+    const scaleRequired = filters.spatialScale !== 'All';
+    const scopeRequired = filters.scope !== 'All';
+    const deonticRequired = filters.deonticModality !== 'All';
+    const igtRequired = filters.igtStatementType !== 'All';
+    const inheritedFiltered = !filters.includeInherited;
 
-    const noContentFilters = selectedDomain === 'All' && !termRequired && !clauseRequired && !actionableRequired && !officialRequired && !discretionRequired;
+    const noContentFilters =
+      selectedDomain === 'All' &&
+      !termRequired &&
+      !clauseRequired &&
+      !actionableRequired &&
+      !officialRequired &&
+      !discretionRequired &&
+      !realmRequired &&
+      !scaleRequired &&
+      !scopeRequired &&
+      !deonticRequired &&
+      !igtRequired &&
+      !inheritedFiltered;
+
     if (noContentFilters) {
       return null;
     }
@@ -147,19 +191,58 @@ const App: React.FC = () => {
       const idx = itemIndex.get(item.paragraph_id);
       if (!idx) return;
 
+      if (inheritedFiltered && item.is_parent_inherited_only) {
+        matches.set(item.paragraph_id, false);
+        return;
+      }
+
+      const skipParentActionable = inheritedFiltered && item.context_source === 'parent_inherited';
       const domainMatch = selectedDomain === 'All' || idx.domainValues.some(d => d === selectedDomain.toLowerCase());
       const termMatch = !termRequired || idx.searchText.includes(term);
 
       const clauseMatch = !clauseRequired || idx.clauseValues.some(v => v === filters.clauseType.toLowerCase());
-      const actionableMatch = !actionableRequired || idx.actionableValues.some(v => v === filters.actionableType.toLowerCase());
-      const officialMatch = !officialRequired || idx.officialValues.some(v => v === filters.responsibleOfficial.toLowerCase());
-      const discretionMatch = !discretionRequired || idx.discretionValues.some(v => v === filters.discretionType.toLowerCase());
+      const actionableMatch = !actionableRequired || (!skipParentActionable && idx.actionableValues.some(v => v === filters.actionableType.toLowerCase()));
+      const officialMatch = !officialRequired || (!skipParentActionable && idx.officialValues.some(v => v === filters.responsibleOfficial.toLowerCase()));
+      const discretionMatch = !discretionRequired || (!skipParentActionable && idx.discretionValues.some(v => v === filters.discretionType.toLowerCase()));
+      const realmMatch = !realmRequired || idx.ecosystemRealmValues.some(v => v === filters.ecosystemRealm.toLowerCase());
+      const scaleMatch = !scaleRequired || idx.spatialScaleValues.some(v => v === filters.spatialScale.toLowerCase());
+      const scopeMatch = !scopeRequired || idx.scopeValues.some(v => v === filters.scope.toLowerCase());
+      const deonticMatch = !deonticRequired || idx.deonticValues.some(v => v === filters.deonticModality.toLowerCase());
+      const igtMatch = !igtRequired || (!skipParentActionable && idx.igtValues.some(v => v === filters.igtStatementType.toLowerCase()));
 
-      matches.set(item.paragraph_id, domainMatch && termMatch && clauseMatch && actionableMatch && officialMatch && discretionMatch);
+      matches.set(
+        item.paragraph_id,
+        domainMatch &&
+          termMatch &&
+          clauseMatch &&
+          actionableMatch &&
+          officialMatch &&
+          discretionMatch &&
+          realmMatch &&
+          scaleMatch &&
+          scopeMatch &&
+          deonticMatch &&
+          igtMatch
+      );
     });
 
     return matches;
-  }, [data, itemIndex, filters.searchTerm, filters.managementDomain, filters.clauseType, filters.actionableType, filters.responsibleOfficial, filters.discretionType]);
+  }, [
+    data,
+    itemIndex,
+    filters.searchTerm,
+    filters.managementDomain,
+    filters.clauseType,
+    filters.actionableType,
+    filters.responsibleOfficial,
+    filters.discretionType,
+    filters.ecosystemRealm,
+    filters.spatialScale,
+    filters.scope,
+    filters.deonticModality,
+    filters.igtStatementType,
+    filters.includeInherited
+  ]);
 
   const filteredData = useMemo(() => {
     // First pass: apply strict filters (jurisdiction, act/reg, type constraint). Do not filter out by management domain yet.
@@ -256,9 +339,9 @@ const App: React.FC = () => {
     return undefined;
   }, [data, filters.actName, filters.legislationName]);
 
-  // Clause filter options
-  const availableClauseTypes = useMemo<FilterOption[]>(() => {
-    const context = data.filter(item => {
+  const filterContext = useMemo(() => {
+    return data.filter(item => {
+      if (!filters.includeInherited && item.is_parent_inherited_only) return false;
       const domainValues = (item.management_domain || '').split(';').map(d => d.trim()).filter(Boolean);
       const domainMatch = filters.managementDomain === 'All' || domainValues.some(d => d.toLowerCase() === filters.managementDomain.toLowerCase());
       const jurisdictionMatch = filters.jurisdiction === 'All' || item.jurisdiction === filters.jurisdiction;
@@ -266,98 +349,38 @@ const App: React.FC = () => {
       const legMatch = filters.legislationName === 'All' || item.legislation_name === filters.legislationName;
       return domainMatch && jurisdictionMatch && actMatch && legMatch;
     });
-    const counts = new Map<string, number>();
-    context.forEach(item => {
-      const types = (item.clause_type || '').split(';').map(t => t.trim()).filter(Boolean);
-      types.forEach(t => counts.set(t, (counts.get(t) || 0) + 1));
-    });
-    const uniqueTypes = Array.from(counts.keys()).sort((a, b) => a.localeCompare(b));
-    return [
-      { name: 'All', count: uniqueTypes.length },
-      ...uniqueTypes.map(name => ({ name, count: counts.get(name) || 0 }))
-    ];
-  }, [data, filters.managementDomain, filters.jurisdiction, filters.actName, filters.legislationName]);
+  }, [data, filters.managementDomain, filters.jurisdiction, filters.actName, filters.legislationName, filters.includeInherited]);
 
-  const availableActionableTypes = useMemo<FilterOption[]>(() => {
-    const context = data.filter(item => {
-      const domainValues = (item.management_domain || '').split(';').map(d => d.trim()).filter(Boolean);
-      const domainMatch = filters.managementDomain === 'All' || domainValues.some(d => d.toLowerCase() === filters.managementDomain.toLowerCase());
-      const jurisdictionMatch = filters.jurisdiction === 'All' || item.jurisdiction === filters.jurisdiction;
-      const actMatch = filters.actName === 'All' || item.act_name === filters.actName;
-      const legMatch = filters.legislationName === 'All' || item.legislation_name === filters.legislationName;
-      return domainMatch && jurisdictionMatch && actMatch && legMatch;
-    });
+  const buildOptionList = useCallback((
+    extractor: (item: LegislationItem) => string | undefined
+  ): FilterOption[] => {
     const counts = new Map<string, number>();
     const normalized = new Map<string, string>();
-    context.forEach(item => {
-      const types = (item.actionable_type || '').split(';').map(t => t.trim()).filter(Boolean);
-      types.forEach(t => {
-        const lower = t.toLowerCase();
-        const canonical = normalized.get(lower) || t;
+    filterContext.forEach(item => {
+      const vals = (extractor(item) || '').split(';').map(v => v.trim()).filter(Boolean);
+      vals.forEach(v => {
+        const lower = v.toLowerCase();
+        const canonical = normalized.get(lower) || v;
         normalized.set(lower, canonical);
         counts.set(canonical, (counts.get(canonical) || 0) + 1);
       });
     });
-    const uniqueTypes = Array.from(counts.keys()).sort((a, b) => a.localeCompare(b));
+    const uniqueVals = Array.from(counts.keys()).sort((a, b) => a.localeCompare(b));
     return [
-      { name: 'All', count: uniqueTypes.length },
-      ...uniqueTypes.map(name => ({ name, count: counts.get(name) || 0 }))
+      { name: 'All', count: uniqueVals.length },
+      ...uniqueVals.map(name => ({ name, count: counts.get(name) || 0 }))
     ];
-  }, [data, filters.managementDomain, filters.jurisdiction, filters.actName, filters.legislationName]);
+  }, [filterContext]);
 
-  const availableResponsibleOfficials = useMemo<FilterOption[]>(() => {
-    const context = data.filter(item => {
-      const domainValues = (item.management_domain || '').split(';').map(d => d.trim()).filter(Boolean);
-      const domainMatch = filters.managementDomain === 'All' || domainValues.some(d => d.toLowerCase() === filters.managementDomain.toLowerCase());
-      const jurisdictionMatch = filters.jurisdiction === 'All' || item.jurisdiction === filters.jurisdiction;
-      const actMatch = filters.actName === 'All' || item.act_name === filters.actName;
-      const legMatch = filters.legislationName === 'All' || item.legislation_name === filters.legislationName;
-      return domainMatch && jurisdictionMatch && actMatch && legMatch;
-    });
-    const counts = new Map<string, number>();
-    const normalized = new Map<string, string>();
-    context.forEach(item => {
-      const officials = (item.responsible_official || '').split(';').map(o => o.trim()).filter(Boolean);
-      officials.forEach(o => {
-        const lower = o.toLowerCase();
-        const canonical = normalized.get(lower) || o;
-        normalized.set(lower, canonical);
-        counts.set(canonical, (counts.get(canonical) || 0) + 1);
-      });
-    });
-    const uniqueOfficials = Array.from(counts.keys()).sort((a, b) => a.localeCompare(b));
-    return [
-      { name: 'All', count: uniqueOfficials.length },
-      ...uniqueOfficials.map(name => ({ name, count: counts.get(name) || 0 }))
-    ];
-  }, [data, filters.managementDomain, filters.jurisdiction, filters.actName, filters.legislationName]);
-
-  const availableDiscretionTypes = useMemo<FilterOption[]>(() => {
-    const context = data.filter(item => {
-      const domainValues = (item.management_domain || '').split(';').map(d => d.trim()).filter(Boolean);
-      const domainMatch = filters.managementDomain === 'All' || domainValues.some(d => d.toLowerCase() === filters.managementDomain.toLowerCase());
-      const jurisdictionMatch = filters.jurisdiction === 'All' || item.jurisdiction === filters.jurisdiction;
-      const actMatch = filters.actName === 'All' || item.act_name === filters.actName;
-      const legMatch = filters.legislationName === 'All' || item.legislation_name === filters.legislationName;
-      return domainMatch && jurisdictionMatch && actMatch && legMatch;
-    });
-    const counts = new Map<string, number>();
-    const normalized = new Map<string, string>();
-    context.forEach(item => {
-      const types = (item.discretion_type || '').split(';').map(t => t.trim()).filter(Boolean);
-      types.forEach(t => {
-        const lower = t.toLowerCase();
-        const canonical = normalized.get(lower) || t;
-        normalized.set(lower, canonical);
-        counts.set(canonical, (counts.get(canonical) || 0) + 1);
-      });
-    });
-    const uniqueTypes = Array.from(counts.keys()).sort((a, b) => a.localeCompare(b));
-    return [
-      { name: 'All', count: uniqueTypes.length },
-      ...uniqueTypes.map(name => ({ name, count: counts.get(name) || 0 }))
-    ];
-  }, [data, filters.managementDomain, filters.jurisdiction, filters.actName, filters.legislationName]);
+  const availableClauseTypes = useMemo<FilterOption[]>(() => buildOptionList(i => i.clause_type), [buildOptionList]);
+  const availableActionableTypes = useMemo<FilterOption[]>(() => buildOptionList(i => (!filters.includeInherited && i.context_source === 'parent_inherited') ? '' : i.actionable_type), [buildOptionList, filters.includeInherited]);
+  const availableResponsibleOfficials = useMemo<FilterOption[]>(() => buildOptionList(i => (!filters.includeInherited && i.context_source === 'parent_inherited') ? '' : i.responsible_official), [buildOptionList, filters.includeInherited]);
+  const availableDiscretionTypes = useMemo<FilterOption[]>(() => buildOptionList(i => (!filters.includeInherited && i.context_source === 'parent_inherited') ? '' : i.discretion_type), [buildOptionList, filters.includeInherited]);
+  const availableEcosystemRealms = useMemo<FilterOption[]>(() => buildOptionList(i => i.ecosystem_realm), [buildOptionList]);
+  const availableSpatialScales = useMemo<FilterOption[]>(() => buildOptionList(i => i.spatial_scale), [buildOptionList]);
+  const availableScopes = useMemo<FilterOption[]>(() => buildOptionList(i => i.scope), [buildOptionList]);
+  const availableDeonticModalities = useMemo<FilterOption[]>(() => buildOptionList(i => i.deontic_modality), [buildOptionList]);
+  const availableIgtStatementTypes = useMemo<FilterOption[]>(() => buildOptionList(i => (!filters.includeInherited && i.context_source === 'parent_inherited') ? '' : i.igt_statement_type), [buildOptionList, filters.includeInherited]);
 
   const availableDomains = useMemo<Array<{ name: string; count: number }>>(() => {
     // Filter data by jurisdiction, act, and legislation if selected
@@ -400,7 +423,7 @@ const App: React.FC = () => {
     return sorted;
   }, [data, filters.jurisdiction, filters.actName, filters.legislationName]);
 
-  const handleFilterChange = useCallback((key: keyof FilterState, value: string) => {
+  const handleFilterChange = useCallback((key: keyof FilterState, value: string | boolean) => {
     setFilters(prev => ({
       ...prev,
       [key]: value,
@@ -496,13 +519,14 @@ const App: React.FC = () => {
               </div>
             ) : (
               <div className="space-y-4 text-sm text-gray-600 leading-relaxed">
-                <p><strong>Version:</strong> 1.1.0-Production</p>
+                <p><strong>Version:</strong> 2.0.0-IGT-Hierarchy</p>
                 <p>LAPSE provides a centralized interface for exploring the complex legislative landscape surrounding Pacific Salmon ecosystems in Canada and British Columbia.</p>
                 <h4 className="font-bold text-gray-900 pt-2">Data Dictionary</h4>
                 <ul className="list-disc pl-5 space-y-1">
-                  <li><strong>Management Domain:</strong> Policy category (e.g., Restoration, Pollution).</li>
-                  <li><strong>IUCN Threat:</strong> Alignment with global biodiversity threat classifications.</li>
-                  <li><strong>Clause Type:</strong> The legal nature of the text (Regulatory, Enabling, etc.).</li>
+                  <li><strong>Management Domain &amp; IUCN Threat:</strong> Regulatory topics mapped to IUCN-CMP Direct Threats and conservation/governance domains, with regex disambiguation guards.</li>
+                  <li><strong>Ecosystem Realm &amp; Spatial Scale:</strong> Aquatic/riparian realms (Freshwater, Estuarine &amp; Coastal, Marine, Riparian &amp; Watershed) and governance scales (Site/Reach to National/EEZ).</li>
+                  <li><strong>Clause Type &amp; IGT Alignment:</strong> Institutional Grammar Tool (ABDICO) alignment separating <em>Deontic Modality</em> (mandatory, discretionary, prohibitive), <em>Enforcement &amp; Sanctions</em> (Or Else), <em>Conditions</em>, and <em>Rule vs. Norm</em> statement types.</li>
+                  <li><strong>Parent–Child Hierarchy:</strong> Nested statutory paragraphs, subparagraphs, and clauses inherit substantive context from parent chapeaus (toggleable in Clause Filters).</li>
                 </ul>
                 <div className="flex gap-3 pt-6">
                   <button 
@@ -786,14 +810,19 @@ const App: React.FC = () => {
             Sections and Paragraphs
           </div>
           <div className="flex-1 overflow-y-auto p-4 space-y-3">
-            <LegislationList 
-              items={filteredData} 
-              searchTerm={filters.searchTerm} 
-              activeDomain={filters.managementDomain} 
+            <LegislationList
+              items={filteredData}
+              searchTerm={filters.searchTerm}
+              activeDomain={filters.managementDomain}
               selectedActName={filters.actName}
               selectedLegislationName={filters.legislationName}
               selectedClauseType={filters.clauseType}
-              onClear={resetFilters} 
+              selectedEcosystemRealm={filters.ecosystemRealm}
+              selectedSpatialScale={filters.spatialScale}
+              selectedScope={filters.scope}
+              selectedDeonticModality={filters.deonticModality}
+              selectedIgtStatementType={filters.igtStatementType}
+              onClear={resetFilters}
             />
           </div>
         </div>
@@ -819,11 +848,23 @@ const App: React.FC = () => {
               actionableType={filters.actionableType}
               responsibleOfficial={filters.responsibleOfficial}
               discretionType={filters.discretionType}
+              ecosystemRealm={filters.ecosystemRealm}
+              spatialScale={filters.spatialScale}
+              scope={filters.scope}
+              deonticModality={filters.deonticModality}
+              igtStatementType={filters.igtStatementType}
+              includeInherited={filters.includeInherited}
               clauseTypeOptions={availableClauseTypes}
               actionableTypeOptions={availableActionableTypes}
               responsibleOfficialOptions={availableResponsibleOfficials}
               discretionTypeOptions={availableDiscretionTypes}
+              ecosystemRealmOptions={availableEcosystemRealms}
+              spatialScaleOptions={availableSpatialScales}
+              scopeOptions={availableScopes}
+              deonticModalityOptions={availableDeonticModalities}
+              igtStatementTypeOptions={availableIgtStatementTypes}
               onFilterChange={handleFilterChange}
+              onToggleInherited={(checked) => handleFilterChange('includeInherited', checked)}
             />
           </div>
         </div>
