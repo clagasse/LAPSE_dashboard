@@ -1,7 +1,9 @@
-import React from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { LegislationItem } from '../types';
 import { JURISDICTION_COLORS } from '../constants';
 import { filterKeywordsByDomain } from '../services/dataService';
+
+const PAGE_SIZE = 50;
 
 interface ParagraphBlock {
   heading: string;
@@ -39,70 +41,96 @@ interface LegislationListProps {
   onClear?: () => void;
 }
 
-const Highlight: React.FC<{ text: string; term: string }> = ({ text, term }) => {
-  if (!term || !text) return <>{text}</>;
-  const escaped = term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const parts = text.split(new RegExp(`(${escaped})`, 'gi'));
-  return (
-    <>
-      {parts.map((part, i) =>
-        part.toLowerCase() === term.toLowerCase()
-          ? <span key={i} className="px-0.5 rounded font-medium" style={{ backgroundColor: '#ffff00', color: '#333' }}>{part}</span>
-          : part
-      )}
-    </>
-  );
-};
+const escapeRegExp = (str: string): string =>
+  str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
-const KeywordHighlight: React.FC<{ text: string; keywords: string[] }> = ({ text, keywords }) => {
-  if (!keywords || keywords.length === 0 || !text) return <>{text}</>;
+interface RichTextHighlightProps {
+  text: string;
+  searchTerm?: string;
+  domainKeywords?: string[];
+  clauseKeywords?: string[];
+}
 
-  const pattern = keywords
-    .filter(k => k && k.trim())
-    .map(k => k.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
-    .join('|');
+const RichTextHighlight: React.FC<RichTextHighlightProps> = ({
+  text,
+  searchTerm = '',
+  domainKeywords = [],
+  clauseKeywords = []
+}) => {
+  if (!text) return <></>;
 
-  if (!pattern) return <>{text}</>;
+  const cleanSearch = searchTerm.trim();
+  const cleanDomain = domainKeywords.map(k => k.trim()).filter(Boolean);
+  const cleanClause = clauseKeywords.map(k => k.trim()).filter(Boolean);
 
-  const regex = new RegExp(`\\b(${pattern})\\b`, 'gi');
+  if (!cleanSearch && cleanDomain.length === 0 && cleanClause.length === 0) {
+    return <>{text}</>;
+  }
+
+  const domainSet = new Set(cleanDomain.map(k => k.toLowerCase()));
+  const clauseSet = new Set(cleanClause.map(k => k.toLowerCase()));
+  const lowerSearch = cleanSearch.toLowerCase();
+
+  // Build unique term list sorted longest-first to avoid partial truncation
+  const wordTerms = Array.from(new Set([...cleanDomain, ...cleanClause]))
+    .sort((a, b) => b.length - a.length)
+    .map(k => `\\b${escapeRegExp(k)}\\b`);
+
+  const allPatterns: string[] = [];
+  if (cleanSearch) {
+    allPatterns.push(escapeRegExp(cleanSearch));
+  }
+  allPatterns.push(...wordTerms);
+
+  if (allPatterns.length === 0) return <>{text}</>;
+
+  // Re-sort combined patterns roughly by length (descending) while keeping word boundary safe
+  const combinedTerms = new Map<string, string>();
+  if (cleanSearch) combinedTerms.set(cleanSearch.toLowerCase(), escapeRegExp(cleanSearch));
+  cleanDomain.forEach(k => combinedTerms.set(k.toLowerCase(), `\\b${escapeRegExp(k)}\\b`));
+  cleanClause.forEach(k => {
+    const key = k.toLowerCase();
+    if (!combinedTerms.has(key)) combinedTerms.set(key, `\\b${escapeRegExp(k)}\\b`);
+  });
+
+  const sortedPatterns = Array.from(combinedTerms.entries())
+    .sort((a, b) => b[0].length - a[0].length)
+    .map(([, pat]) => pat);
+
+  const regex = new RegExp(`(${sortedPatterns.join('|')})`, 'gi');
   const parts = text.split(regex);
 
   return (
     <>
       {parts.map((part, i) => {
-        const isKeyword = keywords.some(k =>
-          k && part.toLowerCase() === k.toLowerCase()
+        if (!part) return null;
+        const lower = part.toLowerCase();
+        const isDomain = domainSet.has(lower);
+        const isClause = clauseSet.has(lower);
+        const isSearch = !!lowerSearch && (lower === lowerSearch || lower.includes(lowerSearch));
+
+        if (!isDomain && !isClause && !isSearch) {
+          return <React.Fragment key={i}>{part}</React.Fragment>;
+        }
+
+        const classes: string[] = [];
+        if (isDomain) {
+          classes.push('bg-blue-200 text-blue-900 px-0.5 rounded font-semibold');
+          if (isSearch) {
+            classes.push('ring-1 ring-yellow-500');
+          }
+        } else if (isSearch) {
+          classes.push('bg-yellow-200 text-gray-900 px-0.5 rounded font-medium');
+        }
+        if (isClause) {
+          classes.push('underline decoration-2 decoration-orange-500 underline-offset-2');
+        }
+
+        return (
+          <span key={i} className={classes.join(' ')}>
+            {part}
+          </span>
         );
-        return isKeyword
-          ? <mark key={i} className="bg-blue-200 text-blue-900 px-0.5 rounded font-semibold">{part}</mark>
-          : <span key={i}>{part}</span>;
-      })}
-    </>
-  );
-};
-
-const ClauseKeywordUnderline: React.FC<{ text: string; keywords: string[] }> = ({ text, keywords }) => {
-  if (!keywords || keywords.length === 0 || !text) return <>{text}</>;
-
-  const pattern = keywords
-    .filter(k => k && k.trim())
-    .map(k => k.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
-    .join('|');
-
-  if (!pattern) return <>{text}</>;
-
-  const regex = new RegExp(`\\b(${pattern})\\b`, 'gi');
-  const parts = text.split(regex);
-
-  return (
-    <>
-      {parts.map((part, i) => {
-        const isKeyword = keywords.some(k =>
-          k && part.toLowerCase() === k.toLowerCase()
-        );
-        return isKeyword
-          ? <span key={i} className="underline decoration-2 decoration-orange-500">{part}</span>
-          : <span key={i}>{part}</span>;
       })}
     </>
   );
@@ -129,7 +157,14 @@ const LegislationList: React.FC<LegislationListProps> = ({
   selectedIgtStatementType,
   onClear
 }) => {
-  const [expandedItems, setExpandedItems] = React.useState<Set<number>>(new Set());
+  const [expandedItems, setExpandedItems] = useState<Set<number>>(new Set());
+  const [visibleCount, setVisibleCount] = useState<number>(PAGE_SIZE);
+
+  // Reset pagination and expansion state whenever the filtered item set changes
+  useEffect(() => {
+    setVisibleCount(PAGE_SIZE);
+    setExpandedItems(new Set());
+  }, [items]);
 
   const toggleExpanded = (idx: number) => {
     setExpandedItems(prev => {
@@ -158,7 +193,7 @@ const LegislationList: React.FC<LegislationListProps> = ({
     return { isNumeric: false, value: trimmed };
   };
 
-  const groupedItems = React.useMemo(() => {
+  const groupedItems = useMemo(() => {
     const groups = new Map<string, LegislationItem[]>();
 
     items.forEach(item => {
@@ -269,8 +304,18 @@ const LegislationList: React.FC<LegislationListProps> = ({
     return groupedArray;
   }, [items, activeDomain, selectedActName, selectedLegislationName]);
 
-  const allExpanded = groupedItems.length > 0 && expandedItems.size === groupedItems.length;
-  const showHeadingAsTitle = (selectedActName && selectedActName !== 'All') || (selectedLegislationName && selectedLegislationName !== 'All');
+  const visibleItems = useMemo(
+    () => groupedItems.slice(0, visibleCount),
+    [groupedItems, visibleCount]
+  );
+
+  const allVisibleExpanded =
+    visibleItems.length > 0 && visibleItems.every((_, idx) => expandedItems.has(idx));
+
+  const showHeadingAsTitle =
+    (selectedActName && selectedActName !== 'All') ||
+    (selectedLegislationName && selectedLegislationName !== 'All');
+
   const getLegislationDisplayName = (item: LegislationItem) => {
     const type = (item.legislation_type || '').toLowerCase();
     const isAct = type.includes('act');
@@ -283,11 +328,11 @@ const LegislationList: React.FC<LegislationListProps> = ({
     return item.legislation_name || '';
   };
 
-  const handleExpandAll = () => {
-    if (allExpanded) {
+  const handleExpandAllVisible = () => {
+    if (allVisibleExpanded) {
       setExpandedItems(new Set());
     } else {
-      setExpandedItems(new Set(groupedItems.map((_, idx) => idx)));
+      setExpandedItems(new Set(visibleItems.map((_, idx) => idx)));
     }
   };
 
@@ -305,20 +350,22 @@ const LegislationList: React.FC<LegislationListProps> = ({
 
   if (noFiltersSelected) {
     return (
-      <div className="py-16 text-center bg-gray-300 rounded border border-gray-400">
-        <svg className="w-12 h-12 mx-auto text-gray-500 mb-3" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"></path></svg>
+      <div className="py-16 text-center bg-gray-100 rounded-xl border border-dashed border-gray-300">
+        <svg className="w-12 h-12 mx-auto text-gray-400 mb-3" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"></path></svg>
         <p className="text-gray-700 font-bold text-sm mb-2">Select a Starting Point</p>
-        <p className="text-gray-600 text-xs">Choose a Management Domain, Ecosystem Realm, Clause/IGT filter, an Act, or enter a search term to view sections and paragraphs.</p>
+        <p className="text-gray-600 text-xs max-w-md mx-auto">
+          Choose a Management Domain, Ecosystem Realm, Clause/IGT filter, an Act, or enter a search term to view sections and paragraphs — or switch to <strong>Analytics</strong> above to explore the full corpus.
+        </p>
       </div>
     );
   }
 
   if (groupedItems.length === 0) {
     return (
-      <div className="py-16 text-center bg-gray-50 rounded border border-gray-200">
+      <div className="py-16 text-center bg-gray-50 rounded-xl border border-gray-200">
         <svg className="w-12 h-12 mx-auto text-gray-300 mb-3" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M9.172 9.172a4 4 0 015.656 0M9 10h.01M15 10h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"></path></svg>
         <p className="text-gray-700 font-bold text-sm mb-2">No Matches Found</p>
-        <p className="text-gray-500 text-xs mb-4">Try broadening your filters.</p>
+        <p className="text-gray-500 text-xs mb-4">Try broadening your filters or re-enabling parent-inherited labels.</p>
         {onClear && (
           <button
             onClick={onClear}
@@ -333,19 +380,47 @@ const LegislationList: React.FC<LegislationListProps> = ({
   }
 
   return (
-    <div className="space-y-2">
-      <div className="flex justify-between items-center mb-1">
-        <span className="text-[10px] font-semibold text-gray-500">
-          Showing {groupedItems.length} section{groupedItems.length === 1 ? '' : 's'}
+    <div className="space-y-2.5">
+      {/* Compact Visual Key */}
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-1.5 bg-gray-100 rounded-lg border border-gray-200 text-[10px] text-gray-600">
+        <span className="font-bold text-gray-500 uppercase tracking-wider">Key:</span>
+        <span className="inline-flex items-center gap-1">
+          <span className="bg-blue-200 text-blue-900 px-1 rounded font-semibold">term</span>
+          Domain kw
+        </span>
+        <span className="inline-flex items-center gap-1">
+          <span className="underline decoration-2 decoration-orange-500 underline-offset-2 font-medium text-gray-800">term</span>
+          Clause kw
+        </span>
+        <span className="inline-flex items-center gap-1">
+          <span className="bg-yellow-200 text-gray-900 px-1 rounded font-medium">term</span>
+          Search
+        </span>
+        <span className="inline-flex items-center gap-1">
+          <span className="text-red-500">★</span> Mandatory
+          <span className="text-yellow-500 ml-1">★</span> Discretionary
+          <span className="text-purple-600 ml-1">★</span> Prohibitive
+        </span>
+        <span className="inline-flex items-center gap-1">
+          <span className="text-[9px] text-slate-500 bg-white border border-slate-200 px-1 rounded">inherited</span>
+          From parent chapeau
+        </span>
+      </div>
+
+      {/* Count & Expand All */}
+      <div className="flex justify-between items-center">
+        <span className="text-[11px] font-semibold text-gray-600">
+          Showing {visibleItems.length.toLocaleString()} of {groupedItems.length.toLocaleString()} section{groupedItems.length === 1 ? '' : 's'}
         </span>
         <button
-          onClick={handleExpandAll}
+          onClick={handleExpandAllVisible}
           className="text-[10px] font-semibold text-blue-600 hover:text-blue-800 bg-blue-50 hover:bg-blue-100 border border-blue-100 rounded px-3 py-1 transition-colors"
         >
-          {allExpanded ? 'Collapse All' : 'Expand All'}
+          {allVisibleExpanded ? 'Collapse Visible' : 'Expand Visible'}
         </button>
       </div>
-      {groupedItems.map((item, idx) => {
+
+      {visibleItems.map((item, idx) => {
         const combinedDiscretion = [item.discretion_type, item.deontic_modality]
           .filter(Boolean)
           .join(';')
@@ -355,10 +430,17 @@ const LegislationList: React.FC<LegislationListProps> = ({
         const hasMandatory = combinedDiscretion.some(d => d === 'mandatory');
         const hasDiscretionary = combinedDiscretion.some(d => d === 'discretionary');
         const hasProhibitive = combinedDiscretion.some(d => d === 'prohibitive');
+        const headingDomainKeywords = shouldHighlightKeywords
+          ? filterKeywordsByDomain(item.mgmt_d_keyword || '', item.paragraph || item.heading, activeDomain)
+          : [];
 
         return (
-          <div key={idx} className="bg-white rounded border border-gray-200 p-3 hover:shadow-md transition-all relative" style={{ borderLeftColor: JURISDICTION_COLORS[item.jurisdiction], borderLeftWidth: '3px' }}>
-            {/* Discretion / Deontic Stars - positioned in bottom right */}
+          <div
+            key={`${item.legislation_id}-${item.section}-${item.paragraph_id}`}
+            className="bg-white rounded-lg border border-gray-200 p-3 hover:shadow-md transition-all relative"
+            style={{ borderLeftColor: JURISDICTION_COLORS[item.jurisdiction], borderLeftWidth: '3px' }}
+          >
+            {/* Discretion / Deontic Stars */}
             {(hasMandatory || hasDiscretionary || hasProhibitive) && (
               <div className="absolute bottom-2 right-2 flex gap-1">
                 {hasMandatory && (
@@ -385,51 +467,77 @@ const LegislationList: React.FC<LegislationListProps> = ({
               </div>
             )}
 
+            {/* Header row */}
             <div className="flex items-start gap-2 mb-2">
               <span
-                className="px-2 py-0.5 rounded text-[8px] font-bold uppercase text-white flex-shrink-0"
+                className="px-2 py-0.5 rounded text-[8px] font-bold uppercase text-white flex-shrink-0 mt-0.5"
                 style={{ backgroundColor: JURISDICTION_COLORS[item.jurisdiction] }}
+                title={item.jurisdiction}
               >
                 {item.jurisdiction[0]}
               </span>
               <div className="flex-1 min-w-0">
                 {showHeadingAsTitle ? (
                   <div className="text-xs font-bold text-gray-800 line-clamp-2">
-                    {shouldHighlightKeywords ? (
-                      <KeywordHighlight
-                        text={item.heading}
-                        keywords={filterKeywordsByDomain(item.mgmt_d_keyword || '', item.paragraph || item.heading, activeDomain)}
-                      />
-                    ) : (
-                      <Highlight text={item.heading} term={searchTerm} />
-                    )}
+                    <RichTextHighlight
+                      text={item.heading}
+                      searchTerm={searchTerm}
+                      domainKeywords={headingDomainKeywords}
+                    />
                   </div>
                 ) : (
                   <>
                     <div className="text-xs font-bold text-gray-800 truncate">
-                      <Highlight text={getLegislationDisplayName(item)} term={searchTerm} />
+                      <RichTextHighlight text={getLegislationDisplayName(item)} searchTerm={searchTerm} />
                     </div>
                     <div className="text-[11px] text-gray-600 truncate">
-                      {shouldHighlightKeywords ? (
-                        <KeywordHighlight
-                          text={item.heading}
-                          keywords={filterKeywordsByDomain(item.mgmt_d_keyword || '', item.paragraph || item.heading, activeDomain)}
-                        />
-                      ) : (
-                        <Highlight text={item.heading} term={searchTerm} />
-                      )}
+                      <RichTextHighlight
+                        text={item.heading}
+                        searchTerm={searchTerm}
+                        domainKeywords={headingDomainKeywords}
+                      />
                     </div>
                   </>
                 )}
+                {(item.agencies || item.last_amended_date) && (
+                  <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 mt-0.5 text-[10px] text-gray-400">
+                    {item.agencies && (
+                      <span className="truncate max-w-[360px]" title={`Responsible ministry/agency: ${item.agencies}`}>
+                        {item.agencies}
+                      </span>
+                    )}
+                    {item.agencies && item.last_amended_date && <span>·</span>}
+                    {item.last_amended_date && (
+                      <span className="flex-shrink-0">Amended {item.last_amended_date}</span>
+                    )}
+                  </div>
+                )}
               </div>
-              <span className="text-[11px] font-mono font-bold text-gray-600 flex-shrink-0">Section {item.section}</span>
+              <div className="flex items-center gap-1.5 flex-shrink-0">
+                <span className="text-[11px] font-mono font-bold text-gray-600">Section {item.section}</span>
+                {item.url && (
+                  <a
+                    href={item.url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    title="Open official statute"
+                    aria-label={`Open official text for ${getLegislationDisplayName(item)}`}
+                    className="text-blue-500 hover:text-blue-700 transition-colors"
+                  >
+                    <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M10 6H6a2 2 0 00-2 2v10a2 2 0 002 2h10a2 2 0 002-2v-4M14 4h6m0 0v6m0-6L10 14" />
+                    </svg>
+                  </a>
+                )}
+              </div>
             </div>
 
+            {/* Body paragraphs */}
             <div className="mb-2">
               <div className={`space-y-2 ${!expandedItems.has(idx) ? 'line-clamp-2' : ''}`}>
                 {(() => {
                   let lastHeading = '';
-                  const shouldUnderlineClause = selectedClauseType && selectedClauseType !== 'All';
+                  const shouldUnderlineClause = Boolean(selectedClauseType && selectedClauseType !== 'All');
                   const blocks: ParagraphBlock[] = item.paragraphBlocks || [{
                     heading: item.heading,
                     text: item.paragraph,
@@ -448,8 +556,7 @@ const LegislationList: React.FC<LegislationListProps> = ({
                   }];
 
                   return blocks.map((block, blockIdx) => {
-                    const headingTextRaw = block.heading || '';
-                    const headingText = headingTextRaw.trim();
+                    const headingText = (block.heading || '').trim();
                     const paraText = block.text || 'Text summary unavailable';
 
                     const blockDomain = block.management_domain || '';
@@ -457,13 +564,15 @@ const LegislationList: React.FC<LegislationListProps> = ({
                       activeDomain === 'All' ||
                       blockDomain.split(';').some(d => d.trim().toLowerCase() === activeDomain.toLowerCase());
 
-                    const blockKeywords = domainMatch
+                    const blockKeywords = shouldHighlightKeywords && domainMatch
                       ? filterKeywordsByDomain(block.mgmt_d_keyword || '', paraText, activeDomain)
                       : [];
 
                     const blockClauseType = block.clause_type || '';
                     const blockClauseTypes = blockClauseType.split(';').map(t => t.trim()).filter(Boolean);
-                    const clauseMatch = shouldUnderlineClause && blockClauseTypes.some(t => t.toLowerCase() === selectedClauseType!.toLowerCase());
+                    const clauseMatch = shouldUnderlineClause && blockClauseTypes.some(
+                      t => t.toLowerCase() === selectedClauseType!.toLowerCase()
+                    );
                     const clauseKeywords = clauseMatch
                       ? (block.clause_type_keyword || '').split(';').map(k => k.trim()).filter(Boolean)
                       : [];
@@ -478,15 +587,12 @@ const LegislationList: React.FC<LegislationListProps> = ({
                         {showHeading && (
                           <div className="text-[10px] font-semibold text-gray-700 mb-0.5 mt-1">{headingText}</div>
                         )}
-                        {shouldHighlightKeywords && blockKeywords.length > 0 && clauseKeywords.length > 0 ? (
-                          <ClauseKeywordUnderline text={paraText} keywords={clauseKeywords} />
-                        ) : shouldHighlightKeywords && blockKeywords.length > 0 ? (
-                          <KeywordHighlight text={paraText} keywords={blockKeywords} />
-                        ) : clauseKeywords.length > 0 ? (
-                          <ClauseKeywordUnderline text={paraText} keywords={clauseKeywords} />
-                        ) : (
-                          <Highlight text={paraText} term={searchTerm} />
-                        )}
+                        <RichTextHighlight
+                          text={paraText}
+                          searchTerm={searchTerm}
+                          domainKeywords={blockKeywords}
+                          clauseKeywords={clauseKeywords}
+                        />
                         {expandedItems.has(idx) && block.is_parent_inherited_only && (
                           <span
                             className="inline-block text-[9px] text-slate-500 bg-slate-100 border border-slate-200 px-1 rounded ml-1.5 align-middle"
@@ -524,6 +630,7 @@ const LegislationList: React.FC<LegislationListProps> = ({
               )}
             </div>
 
+            {/* Badges row */}
             <div className="flex flex-wrap gap-1 text-[9px] pr-14">
               {item.management_domain && item.management_domain.split(';').filter(s => s.trim()).map((domain, i) => (
                 <span key={`domain-${i}`} className="px-1.5 py-0.5 bg-blue-50 text-blue-700 rounded border border-blue-100">{domain.trim()}</span>
@@ -573,6 +680,31 @@ const LegislationList: React.FC<LegislationListProps> = ({
           </div>
         );
       })}
+
+      {/* Pagination Footer */}
+      {visibleCount < groupedItems.length && (
+        <div className="flex flex-wrap items-center justify-between gap-2 bg-white border border-gray-200 rounded-lg px-4 py-3 mt-2">
+          <span className="text-xs text-gray-600">
+            Showing <strong>{visibleItems.length.toLocaleString()}</strong> of{' '}
+            <strong>{groupedItems.length.toLocaleString()}</strong> sections
+          </span>
+          <div className="flex items-center gap-2">
+            <button
+              onClick={() => setVisibleCount(prev => Math.min(groupedItems.length, prev + PAGE_SIZE))}
+              className="px-3 py-1.5 text-xs font-semibold text-white rounded transition-colors hover:opacity-90"
+              style={{ backgroundColor: '#2C3E50' }}
+            >
+              Show {Math.min(PAGE_SIZE, groupedItems.length - visibleCount)} more
+            </button>
+            <button
+              onClick={() => setVisibleCount(groupedItems.length)}
+              className="px-3 py-1.5 text-xs font-semibold text-gray-700 bg-gray-100 hover:bg-gray-200 rounded transition-colors"
+            >
+              Show all ({groupedItems.length.toLocaleString()})
+            </button>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

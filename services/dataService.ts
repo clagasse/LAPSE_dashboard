@@ -13,16 +13,55 @@ let dataCacheResult: LoadDataResult | null = null;
 let governanceKeywordCache: Map<string, string[]> | null = null;
 
 /**
- * Parse CSV file from URL
+ * Fetch text with optional streaming byte progress (safe fallback to response.text())
  */
-async function parseCSV<T>(url: string): Promise<T[]> {
+async function fetchTextWithProgress(
+  url: string,
+  onProgress?: (loadedBytes: number, totalBytes: number) => void
+): Promise<string> {
   const response = await fetch(url);
   if (!response.ok) {
     throw new Error(`Failed to load ${url}: ${response.statusText}`);
   }
-  
-  const csvText = await response.text();
-  
+
+  if (!onProgress || !response.body || typeof response.body.getReader !== 'function') {
+    return response.text();
+  }
+
+  const contentLengthHeader = response.headers.get('Content-Length');
+  const totalBytes = contentLengthHeader ? parseInt(contentLengthHeader, 10) : 0;
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let loadedBytes = 0;
+
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    if (value) {
+      chunks.push(value);
+      loadedBytes += value.byteLength;
+      onProgress(loadedBytes, totalBytes);
+    }
+  }
+
+  const merged = new Uint8Array(loadedBytes);
+  let offset = 0;
+  for (const chunk of chunks) {
+    merged.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return new TextDecoder('utf-8').decode(merged);
+}
+
+/**
+ * Parse CSV file from URL with optional download progress callback
+ */
+async function parseCSV<T>(
+  url: string,
+  onProgress?: (loadedBytes: number, totalBytes: number) => void
+): Promise<T[]> {
+  const csvText = await fetchTextWithProgress(url, onProgress);
+
   return new Promise((resolve, reject) => {
     Papa.parse<T>(csvText, {
       header: true,
@@ -108,51 +147,64 @@ function extractGovernanceKeywords(
 /**
  * Load all CSV files and join them into LegislationItem array
  */
-export async function loadLegislationData(): Promise<LoadDataResult> {
-  // Return cached data ONLY if we have both data and a valid last processed date
-  // We don't cache if lastProcessed is 'Unknown' to allow retries
+export async function loadLegislationData(
+  onProgress?: (status: string, percent?: number) => void
+): Promise<LoadDataResult> {
   if (dataCacheResult && dataCacheResult.lastProcessed !== 'Unknown') {
-    console.log('Returning cached data with last processed date:', dataCacheResult.lastProcessed);
+    onProgress?.('Ready', 100);
     return dataCacheResult;
   }
 
-  console.log('Loading CSV files...');
-  
-  // Determine the base path based on environment
-  // In development: files are at /filename.csv
-  // In production with GitHub Pages: files are at /LAPSE_dashboard/filename.csv
+  onProgress?.('Downloading legislative dataset...', 5);
+
   const basePath = import.meta.env.BASE_URL || '/';
   const paragraphUrl = `${basePath}paragraph_output.csv`;
-  
-  // Check HTTP Last-Modified via HEAD on small legislation_output.csv, fallback to build date
   const legUrl = `${basePath}legislation_output.csv`;
+
+  let lastReportedPct = 5;
+  const paragraphProgress = (loadedBytes: number, totalBytes: number) => {
+    if (!onProgress) return;
+    const loadedMb = (loadedBytes / (1024 * 1024)).toFixed(1);
+    if (totalBytes > 0) {
+      const pct = Math.min(70, Math.round(5 + (loadedBytes / totalBytes) * 65));
+      if (pct >= lastReportedPct + 2 || loadedBytes === totalBytes) {
+        lastReportedPct = pct;
+        const totalMb = (totalBytes / (1024 * 1024)).toFixed(1);
+        onProgress(`Downloading legislative dataset... ${loadedMb} / ${totalMb} MB`, pct);
+      }
+    } else if (loadedBytes > lastReportedPct * 500000) {
+      lastReportedPct += 5;
+      onProgress(`Downloading legislative dataset... ${loadedMb} MB`, Math.min(68, lastReportedPct));
+    }
+  };
+
   const [paragraphRows, legislationRows, iucnKeywordRows, governanceKeywordRows, headerDate] = await Promise.all([
-    parseCSV<ParagraphRow>(paragraphUrl),
+    parseCSV<ParagraphRow>(paragraphUrl, paragraphProgress),
     parseCSV<LegislationRow>(legUrl),
     parseCSV<IucnKeywordRow>(`${basePath}iucn_l2_keywords.csv`),
     parseCSV<GovernanceKeywordRow>(`${basePath}governance_keywords.csv`),
     getCSVLastModifiedDate(legUrl),
   ]);
 
+  onProgress?.('Parsing statutory clauses...', 75);
+  await new Promise(resolve => setTimeout(resolve, 0));
+
   const lastProcessedDate = headerDate !== 'Unknown' ? headerDate : 'December 15, 2026';
-  
+
   console.log(`Loaded ${paragraphRows.length} paragraphs, ${legislationRows.length} legislation records`);
   console.log(`Loaded ${iucnKeywordRows.length} IUCN keywords, ${governanceKeywordRows.length} governance keywords`);
   console.log(`Data last processed: ${lastProcessedDate}`);
 
-  // Create lookup maps
   const legislationMap = new Map<string, LegislationRow>();
   legislationRows.forEach(leg => {
     legislationMap.set(leg.legislation_id, leg);
   });
 
-  // Create IUCN keyword map (keyword -> IUCN L2 category)
   const iucnKeywordMap = new Map<string, string>();
   iucnKeywordRows.forEach(row => {
     iucnKeywordMap.set(row.keyword.toLowerCase(), row.iucn_l2);
   });
 
-  // Create governance keyword map (management_domain -> array of keywords)
   const governanceKeywordMap = new Map<string, string[]>();
   governanceKeywordRows.forEach(row => {
     const domain = row.management_domain.toLowerCase();
@@ -162,8 +214,10 @@ export async function loadLegislationData(): Promise<LoadDataResult> {
     governanceKeywordMap.get(domain)!.push(row.keyword);
   });
 
-  // Cache governance keywords for use in filtering
   governanceKeywordCache = governanceKeywordMap;
+
+  onProgress?.('Indexing clauses & metadata...', 90);
+  await new Promise(resolve => setTimeout(resolve, 0));
 
   // Join paragraphs with legislation data
   const joinedData: LegislationItem[] = paragraphRows.map((para, index) => {
@@ -250,11 +304,9 @@ export async function loadLegislationData(): Promise<LoadDataResult> {
     lastProcessed: lastProcessedDate
   };
   
-  // Cache the result
   dataCacheResult = result;
-  
+  onProgress?.('Ready', 100);
   console.log(`Successfully joined ${joinedData.length} legislation items`);
-  
   return result;
 }
 
